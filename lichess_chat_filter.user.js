@@ -1,6 +1,6 @@
 // ==UserScript==
-// @downloadURL  https://gist.githubusercontent.com/JohnChernoff/ID/raw/lichess-chat-filter.user.js
-// @updateURL    https://gist.githubusercontent.com/JohnChernoff/ID/raw/lichess-chat-filter.user.js
+// @downloadURL  https://github.com/JohnChernoff/lichess_chat_filter/blob/main/lichess_chat_filter.user.js
+// @updateURL    https://github.com/JohnChernoff/lichess_chat_filter/blob/main/lichess_chat_filter.user.js
 // @name         lichess chat filter
 // @namespace    http://tampermonkey.net/
 // @version      2026-12-07
