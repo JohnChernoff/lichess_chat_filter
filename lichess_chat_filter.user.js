@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Lichess broadcast chat: collapse engine evals
 // @namespace    https://github.com/JohnChernoff
-// @version      1.0.0
-// @description  Collapses computer evaluations in Lichess broadcast chat behind a click-to-show placeholder.
+// @version      1.1.0
+// @description  Collapses computer evaluations in Lichess broadcast chat, with an optional minimum-rating filter.
 // @author       John Chernoff
 // @license      MIT
 // @homepageURL  https://github.com/JohnChernoff/lichess_chat_filter
@@ -16,6 +16,11 @@
 (function () {
   'use strict';
 
+  const SETTINGS_KEY = 'evalhide-settings';
+  const CACHE_KEY = 'evalhide-ratings';
+  const CACHE_TTL = 6 * 60 * 60 * 1000;           // remember ratings for 6 hours
+  const PERF_KEYS = ['bullet', 'blitz', 'rapid', 'classical'];
+
   const patterns = [
     /(^|\s)[+\-−=]\s?\d+([.,]\d+)?(\s|$|[,;)])/,   // +0.3, -1.2, = 0.00
     /(^|\s)[+\-−]?\d+\.\d{1,2}(\s|$)/,             // 0.35, -2.10
@@ -26,28 +31,115 @@
     /[+\-−]\/[=+\-−]|[=±∓]|[+\-−]-/,               // +/-, ±, =, etc.
   ];
 
-  // Styles for the collapsed lines
+  // ---------- storage helpers ----------
+  function load(key, fallback) {
+    try { return JSON.parse(localStorage.getItem(key)) || fallback; }
+    catch (e) { return fallback; }
+  }
+  function save(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* ignore */ }
+  }
+
+  const settings = Object.assign(
+    { minRating: 0, perf: 'best', hideEvals: true, showUnrated: true },
+    load(SETTINGS_KEY, {})
+  );
+  const cache = load(CACHE_KEY, {});   // id -> { p: {bullet:..,blitz:..} | null, t: timestamp }
+
+  // ---------- styles ----------
   const style = document.createElement('style');
   style.textContent = `
-    .evalhide-ph { cursor: pointer; opacity: 0.5; font-style: italic; }
+    .evalhide-ph { display: none; cursor: pointer; opacity: 0.5; font-style: italic; }
     .evalhide-ph:hover { opacity: 0.9; }
-    .evalhide-content { display: none; }
-    li.evalshown .evalhide-content { display: inline; }
-    li.evalshown .evalhide-ph { display: none; }
-    .evalhide-rehide { cursor: pointer; opacity: 0.5; font-style: italic; margin-left: 0.5em; display: none; }
-    li.evalshown .evalhide-rehide { display: inline; }
+    .evalhide-rehide { display: none; cursor: pointer; opacity: 0.5; font-style: italic; margin-left: 0.5em; }
+    li.evalhide-on:not(.evalshown) .evalhide-content { display: none; }
+    li.evalhide-on:not(.evalshown) .evalhide-ph { display: inline; }
+    li.evalhide-on.evalshown .evalhide-rehide { display: inline; }
+    .evalhide-panel {
+      position: fixed; bottom: 8px; left: 8px; z-index: 9999;
+      background: rgba(0,0,0,0.75); color: #ddd; font: 12px sans-serif;
+      padding: 4px 8px; border-radius: 4px; display: flex; gap: 10px; align-items: center;
+    }
+    .evalhide-panel input[type=number] { width: 60px; }
+    .evalhide-panel label { display: flex; gap: 4px; align-items: center; }
   `;
   document.head.appendChild(style);
 
-  function collapse(li) {
-    // Move the original line contents into a hidden wrapper
+  // ---------- rating lookup ----------
+  const pending = new Set();    // queued for the next batch
+  const inflight = new Set();   // currently being fetched
+  let timer = null;
+
+  // number = rating, null = unknown/unrated, undefined = not fetched yet
+  function ratingFor(id) {
+    const e = cache[id];
+    if (!e || Date.now() - e.t > CACHE_TTL) return undefined;
+    if (!e.p) return null;
+    const vals = settings.perf === 'best'
+      ? Object.values(e.p)
+      : (e.p[settings.perf] != null ? [e.p[settings.perf]] : []);
+    return vals.length ? Math.max(...vals) : null;
+  }
+
+  function request(id) {
+    if (pending.has(id) || inflight.has(id)) return;
+    pending.add(id);
+    if (!timer) timer = setTimeout(flush, 400);
+  }
+
+  async function flush() {
+    timer = null;
+    const ids = [...pending].slice(0, 300);
+    ids.forEach((i) => { pending.delete(i); inflight.add(i); });
+    try {
+      const res = await fetch('https://lichess.org/api/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: ids.join(','),
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const users = await res.json();
+      const found = new Set();
+      for (const u of users) {
+        const id = (u.id || u.username || '').toLowerCase();
+        found.add(id);
+        const p = {};
+        for (const k of PERF_KEYS) {
+          const perf = u.perfs && u.perfs[k];
+          if (perf && perf.games > 0) p[k] = perf.rating;
+        }
+        cache[id] = { p: Object.keys(p).length ? p : null, t: Date.now() };
+      }
+      ids.filter((i) => !found.has(i)).forEach((i) => { cache[i] = { p: null, t: Date.now() }; });
+      save(CACHE_KEY, cache);
+    } catch (e) {
+      console.warn('chat filter: rating lookup failed', e);
+      // treat as unknown for a minute, then allow a retry
+      ids.forEach((i) => { cache[i] = { p: null, t: Date.now() - CACHE_TTL + 60000 }; });
+    } finally {
+      ids.forEach((i) => inflight.delete(i));
+      rerenderAll();
+      if (pending.size && !timer) timer = setTimeout(flush, 1100);
+    }
+  }
+
+  // ---------- line handling ----------
+  function usernameOf(li) {
+    const a = li.querySelector('a[href^="/@/"]');
+    if (!a) return null;
+    const m = a.getAttribute('href').match(/^\/@\/([^/?#]+)/);
+    return m ? m[1].toLowerCase() : null;
+  }
+
+  function ensureWrapped(li) {
+    const s = li._eh;
+    if (s.ph) return;
     const content = document.createElement('span');
     content.className = 'evalhide-content';
     while (li.firstChild) content.appendChild(li.firstChild);
 
     const ph = document.createElement('span');
     ph.className = 'evalhide-ph';
-    ph.textContent = '(hidden: click to show)';
     ph.addEventListener('click', () => li.classList.add('evalshown'));
 
     const rehide = document.createElement('span');
@@ -56,19 +148,98 @@
     rehide.addEventListener('click', () => li.classList.remove('evalshown'));
 
     li.append(ph, content, rehide);
+    s.ph = ph;
+  }
+
+  function render(li) {
+    const s = li._eh;
+    const reasons = [];
+
+    if (settings.hideEvals && s.evalHit) reasons.push('engine eval');
+
+    if (settings.minRating > 0 && s.user) {
+      const r = ratingFor(s.user);
+      if (r === undefined) {
+        request(s.user);
+        reasons.push('checking rating…');
+      } else if (r === null) {
+        if (!settings.showUnrated) reasons.push('unrated');
+      } else if (r < settings.minRating) {
+        reasons.push('rating ' + r);
+      }
+    }
+
+    if (reasons.length) {
+      ensureWrapped(li);
+      s.ph.textContent = '(hidden: ' + reasons.join(', ') + '; click to show)';
+      li.classList.add('evalhide-on');
+    } else {
+      li.classList.remove('evalhide-on', 'evalshown');
+    }
+  }
+
+  function rerenderAll() {
+    document.querySelectorAll('.mchat__messages li').forEach((li) => {
+      if (li._eh) render(li);
+    });
   }
 
   function check(li) {
     if (li.dataset.evalChecked) return;
     li.dataset.evalChecked = '1';
-    const text = li.textContent || '';
-    if (patterns.some((re) => re.test(text))) collapse(li);
+    const msg = li.querySelector('t');                 // message text element, if present
+    const text = (msg ? msg.textContent : li.textContent) || '';
+    li._eh = {
+      evalHit: patterns.some((re) => re.test(text)),
+      user: usernameOf(li),
+      ph: null,
+    };
+    ensurePanel();
+    render(li);
   }
 
   function scan(root) {
     root.querySelectorAll('.mchat__messages li').forEach(check);
   }
 
+  // ---------- settings panel ----------
+  let panel = null;
+  function ensurePanel() {
+    if (panel) return;
+    panel = document.createElement('div');
+    panel.className = 'evalhide-panel';
+    panel.innerHTML = `
+      <label>Min rating <input type="number" min="0" step="100" id="eh-min"></label>
+      <select id="eh-perf">
+        <option value="best">best of</option>
+        <option value="bullet">bullet</option>
+        <option value="blitz">blitz</option>
+        <option value="rapid">rapid</option>
+        <option value="classical">classical</option>
+      </select>
+      <label><input type="checkbox" id="eh-unrated"> show unrated</label>
+      <label><input type="checkbox" id="eh-evals"> hide evals</label>
+    `;
+    document.body.appendChild(panel);
+
+    const $ = (id) => panel.querySelector(id);
+    $('#eh-min').value = settings.minRating;
+    $('#eh-perf').value = settings.perf;
+    $('#eh-unrated').checked = settings.showUnrated;
+    $('#eh-evals').checked = settings.hideEvals;
+
+    const update = () => {
+      settings.minRating = Math.max(0, parseInt($('#eh-min').value, 10) || 0);
+      settings.perf = $('#eh-perf').value;
+      settings.showUnrated = $('#eh-unrated').checked;
+      settings.hideEvals = $('#eh-evals').checked;
+      save(SETTINGS_KEY, settings);
+      rerenderAll();
+    };
+    panel.addEventListener('change', update);
+  }
+
+  // ---------- start ----------
   scan(document);
 
   new MutationObserver((mutations) => {
