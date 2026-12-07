@@ -1,12 +1,16 @@
 // ==UserScript==
-// @downloadURL  https://github.com/JohnChernoff/lichess_chat_filter/blob/main/lichess_chat_filter.user.js
-// @updateURL    https://github.com/JohnChernoff/lichess_chat_filter/blob/main/lichess_chat_filter.user.js
-// @name         lichess chat filter
-// @namespace    http://tampermonkey.net/
-// @version      2026-12-07
-// @description  Collapse computer evaluations in Lichess broadcast chat
+// @name         Lichess broadcast chat: collapse engine evals
+// @namespace    https://github.com/JohnChernoff
+// @version      1.0.0
+// @description  Collapses computer evaluations in Lichess broadcast chat behind a click-to-show placeholder.
+// @author       John Chernoff
+// @license      MIT
+// @homepageURL  https://github.com/JohnChernoff/lichess_chat_filter
+// @supportURL   https://github.com/JohnChernoff/lichess_chat_filter/issues
 // @match        https://lichess.org/broadcast/*
 // @grant        none
+// @downloadURL  https://raw.githubusercontent.com/JohnChernoff/lichess_chat_filter/main/lichess_chat_filter.user.js
+// @updateURL    https://raw.githubusercontent.com/JohnChernoff/lichess_chat_filter/main/lichess_chat_filter.user.js
 // ==/UserScript==
 
 (function () {
